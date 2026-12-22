@@ -1,0 +1,20 @@
+{
+  "name": "fuse-science",
+  "interface": {
+    "displayName": "FUSE Science Express"
+  },
+  "plugins": [
+    {
+      "name": "fuse-science",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

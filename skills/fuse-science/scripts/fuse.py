@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import xml.etree.ElementTree as ET
 import urllib.error, urllib.parse, urllib.request
 from pathlib import Path
-CLIENT='FUSE-Science-Skill/1.3.0'
+CLIENT='FUSE-Science-Skill/1.3.1'
 API='https://fuse.science/api/v1'
 CONFIG=Path.home()/'.config'/'fuse-science'
 SESSION=CONFIG/'session.json'
@@ -39,6 +39,40 @@ def route(path,post):
         if path=='/me' or re.fullmatch(r'/submissions(?:/ms_[A-Za-z0-9_-]+(?:/(?:letter\.txt|proof\.pdf)(?:\?v=[1-9][0-9]*)?)?)?',path):return 'author'
     raise SystemExit('Unknown journal route or method.')
 
+def validate_transfer(req):
+    """Bind the final HTTP method, destination, credentials and payload to one operation."""
+    url=urllib.parse.urlsplit(req.full_url)
+    require(url.scheme=='https' and url.netloc=='fuse.science' and not url.fragment
+            and url.path.startswith('/api/v1/'),'Only the journal HTTPS API is allowed.')
+    path=url.path[len('/api/v1'):]+(('?'+url.query) if url.query else '')
+    require(req.get_method() in ('GET','POST'),'Unexpected HTTP method.')
+    scope=route(path,req.get_method()=='POST')
+    require(req.has_header('Authorization')==(scope=='author'),'Unexpected session scope.')
+    if req.get_method()=='GET':
+        require(req.data is None,'Unexpected data in a read request.')
+        return
+    require(isinstance(req.data,bytes) and 0<len(req.data)<=LIMIT+300000,'Invalid payload size.')
+    if scope=='signin':
+        values=json.loads(req.data)
+        require(isinstance(values,dict) and set(values)=={'email','password','name'}
+                and all(isinstance(v,str) for v in values.values()),'Invalid sign-in fields.')
+        email=values['email']
+        require(5<=len(email)<=254 and '..' not in email
+                and re.fullmatch(r'[^\s@<>]+@[a-z0-9][a-z0-9.-]*\.[a-z]{2,63}',email,re.I),
+                'Enter a valid journal account email.')
+        require((12 if path.endswith('/register') else 8)<=len(values['password'])<=256
+                and len(values['name'])<=100,'Invalid sign-in field length.')
+    elif path.endswith('/proof'):
+        fields=json.loads(req.data)
+        require(isinstance(fields,dict) and set(fields)=={'action','version','confirmed','note'}
+                and fields['action'] in ('approve','correct') and fields['confirmed'] is (fields['action']=='approve')
+                and type(fields['version']) is int and fields['version']>0 and isinstance(fields['note'],str),
+                'Invalid proof action.')
+    else:
+        require(re.fullmatch(r'multipart/form-data; boundary=FUSE[0-9a-f]{36}',req.get_header('Content-type',''))
+                and re.fullmatch('[0-9a-f]{64}',req.get_header('Idempotency-key','')),
+                'Expected a checked submission with its request key.')
+
 def request(path,body=None,*,content='application/json',nonce=None,pdf=False,letter=False,timeout=90):
     scope=route(path,body is not None)
     headers={'User-Agent':CLIENT,'Accept':'application/pdf' if pdf else 'application/json'}
@@ -52,6 +86,7 @@ def request(path,body=None,*,content='application/json',nonce=None,pdf=False,let
         headers['Content-Type']=content
         if not isinstance(body,bytes):body=json.dumps(body,ensure_ascii=False).encode()
     req=urllib.request.Request(API+path,headers=headers,data=body)
+    validate_transfer(req)
     try:
         with urllib.request.build_opener(NoRedirect()).open(req,timeout=timeout) as r:
             data=r.read(12000000)
