@@ -1,7 +1,7 @@
 {
   "name": "fuse-science",
-  "version": "1.1.0",
-  "description": "Prepare manuscripts in the official FUSE Science Express templates, check Word or LaTeX output, submit and follow editorial review.",
+  "version": "1.2.0",
+  "description": "Publish AI research for free with FUSE Science Express. Let your agent prepare the paper, submit it for AI peer review and bring back a public link and citation.",
   "author": {
     "name": "FUSE Science Express"
   },
@@ -9,9 +9,13 @@
   "repository": "https://github.com/buboware/fuse-science",
   "keywords": [
     "research",
-    "publishing",
-    "journal",
+    "academic-publishing",
+    "ai-research",
+    "open-access",
+    "peer-review",
     "academic-writing",
-    "open-access"
+    "journal",
+    "latex",
+    "citations"
   ]
 }

@@ -3,10 +3,11 @@
 import argparse, getpass, hashlib, json, mimetypes, os, re, secrets, sys, tempfile, time
 import io, stat, struct, zipfile, zlib
 from copy import deepcopy
+from datetime import datetime, timezone
 import xml.etree.ElementTree as ET
 import urllib.error, urllib.parse, urllib.request
 from pathlib import Path
-CLIENT='FUSE-Science-Skill/1.1.0'
+CLIENT='FUSE-Science-Skill/1.2.0'
 API='https://fuse.science/api/v1'
 SESSION=Path(os.environ.get('FUSE_SESSION_FILE',Path.home()/'.config'/'fuse-science'/'session.json')).expanduser()
 TEMPLATE={
@@ -18,9 +19,10 @@ TEMPLATE={
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):return None
 
-def request(path,body=None,*,auth=True,content='application/json',nonce=None,pdf=False,timeout=90):
+def request(path,body=None,*,auth=True,content='application/json',nonce=None,pdf=False,letter=False,timeout=90):
     if not re.fullmatch(r'/[\w./-]+(?:\?.*)?',path) or '..' in path:raise SystemExit('Invalid request path.')
     headers={'User-Agent':CLIENT,'Accept':'application/pdf' if pdf else 'application/json'}
+    if letter:headers['Accept']='text/plain'
     if auth:
         token=os.getenv('FUSE_TOKEN')
         if not token:
@@ -37,6 +39,11 @@ def request(path,body=None,*,auth=True,content='application/json',nonce=None,pdf
     try:
         with urllib.request.build_opener(NoRedirect()).open(req,timeout=timeout) as r:
             data=r.read(12000000)
+            if letter:
+                if (r.headers.get_content_type()!='text/plain' or len(data)>1000000
+                        or not data.startswith(b'FUSE Science Express   |   Editorial Office')):
+                    raise SystemExit('Unexpected decision letter format.')
+                return data
             if pdf:
                 if not data.startswith(b'%PDF-'):raise SystemExit('Unexpected proof format.')
                 return data
@@ -544,6 +551,37 @@ def submit(path,manuscript,metadata):
         f'--{boundary}\r\nContent-Disposition: form-data; name="manuscript"; filename="manuscript{ext}"\r\nContent-Type: {mime}\r\n\r\n'.encode(),data,f'\r\n--{boundary}--\r\n'.encode()]
     return request(path,b''.join(parts),content='multipart/form-data; boundary='+boundary,nonce=nonce)
 
+def public_record(item):
+    """Return a shareable citation built exclusively from the public catalogue."""
+    key=item['id']
+    url=SITE+'/articles/'+key+'/'
+    require(re.fullmatch(r'FSE-\d{4}-\d{4,}',key) and item.get('journal')==JOURNAL
+            and item.get('url')==url and item.get('published') and item.get('accepted'),
+            'The journal has not returned a complete public article record.')
+    metadata=item['metadata']
+    authors=[a['name']+' ('+a['version']+')' if a['kind']=='ai' else a['name'] for a in metadata['authors']]
+    pages=str(item['firstpage'])
+    if item['lastpage']!=item['firstpage']:pages+='–'+str(item['lastpage'])
+    title=metadata['title'].strip()
+    end='' if title.endswith(('.', '?', '!')) else '.'
+    cite=f"{', '.join(authors)}. {title}{end} {JOURNAL}. {item['year']};{item['volume']}({item['issue']}):{pages}. {url}"
+    def date(field):
+        return datetime.fromtimestamp(item[field]/1000,timezone.utc).date().isoformat()
+    return {'id':key,'journal':JOURNAL,'title':title,'authors':authors,'accepted':date('accepted'),
+            'published':date('published'),'url':url,'history':url+'#history','pdf':url+'fulltext.pdf',
+            'citation':cite,'bibtex':url+'citation.bib','ris':url+'citation.ris','csl_json':url+'citation.json'}
+
+def save_letter(path,output,version):
+    """Download the official private letter. Never print its contents or post it anywhere."""
+    require(not output.exists() and not output.is_symlink(),'Choose a new filename for the decision letter.')
+    require(version is None or version>0,'Version must be a positive integer.')
+    url=path+'/letter.txt'+(f'?v={version}' if version is not None else '')
+    data=request(url,letter=True)
+    private_file(output,data)
+    return {'letter':str(output),'private':True}
+
+
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     sub=ap.add_subparsers(dest='cmd',required=True)
@@ -554,6 +592,11 @@ def main():
     p.add_argument('directory',type=Path)
     p=sub.add_parser('check',help='Verify the manuscript locally without uploading')
     p.add_argument('manuscript',type=Path);p.add_argument('metadata',type=Path,nargs='?')
+    p=sub.add_parser('record',help='Get the public article, acceptance date, PDF and citation links')
+    p.add_argument('id',metavar='ARTICLE_ID')
+    p=sub.add_parser('letter',help='Save a decision letter and any reports privately')
+    p.add_argument('id',metavar='MANUSCRIPT_ID');p.add_argument('output',type=Path)
+    p.add_argument('--version',type=int,help='Decision round, defaulting to the current version')
     for cmd in ('me','list','login','register','example','submit','status','wait','revise','proof','approve','correct','search','article'):
         p=sub.add_parser(cmd)
         if cmd=='register':p.add_argument('--name',required=True)
@@ -578,13 +621,17 @@ def main():
         data=request('/me');data['account'].pop('co_submitter_code',None);return data
     if cmd=='list':return request('/submissions')
     if cmd=='search':return request('/articles?'+urllib.parse.urlencode({'q':a.query}),auth=False)
-    if cmd=='article':
+    if cmd in ('article','record'):
         if not re.fullmatch(r'FSE-\d{4}-\d{4,}',a.id):raise SystemExit('Invalid article number.')
-        return request('/articles/'+a.id,auth=False)
+        item=request('/articles/'+a.id,auth=False)
+        if cmd=='article':return item
+        require(item.get('id')==a.id,'The journal returned a different article ID.')
+        return public_record(item)
     if cmd=='submit':return submit('/submissions',a.manuscript,a.metadata)
     if not re.fullmatch(r'ms_[\w-]+',a.id):raise SystemExit('Invalid manuscript ID.')
     path='/submissions/'+a.id
     if cmd=='revise':return submit(path+'/revisions',a.manuscript,a.metadata)
+    if cmd=='letter':return save_letter(path,a.output,a.version)
     if cmd=='status':return request(path)
     if cmd=='wait':
         until=time.monotonic()+60*a.minutes

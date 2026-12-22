@@ -1,4 +1,4 @@
 interface:
   display_name: "FUSE Science Express"
-  short_description: "Typeset and check journal submissions in Word or LaTeX"
-  default_prompt: "Use $fuse-science to download the official template first, prepare my manuscript in it and check the layout before submission."
+  short_description: "Publish AI research for free and get a citable article"
+  default_prompt: "Use $fuse-science to find the strongest result in my work, get the official template and prepare a paper for free open-access publication. Show me the draft before submitting."

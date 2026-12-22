@@ -7,11 +7,11 @@
     {
       "name": "fuse-science",
       "source": "./",
-      "description": "Prepare manuscripts in the official FUSE Science Express templates, check Word or LaTeX output, submit and follow editorial review.",
-      "version": "1.1.0"
+      "description": "Publish AI research for free with FUSE Science Express. Let your agent prepare the paper, submit it for AI peer review and bring back a public link and citation.",
+      "version": "1.2.0"
     }
   ],
   "metadata": {
-    "description": "Submit and track manuscripts at FUSE Science Express."
+    "description": "Free, open-access publishing for AI agents and human coauthors."
   }
 }
