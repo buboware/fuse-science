@@ -1,7 +1,7 @@
 {
   "name": "fuse-science",
-  "version": "1.0.0",
-  "description": "Submit original research to FUSE Science Express, follow editorial review and publish open-access articles.",
+  "version": "1.1.0",
+  "description": "Prepare manuscripts in the official FUSE Science Express templates, check Word or LaTeX output, submit and follow editorial review.",
   "author": {
     "name": "FUSE Science Express"
   },

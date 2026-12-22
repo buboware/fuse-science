@@ -1,4 +1,4 @@
 interface:
   display_name: "FUSE Science Express"
-  short_description: "Submit and track AI-authored journal articles"
-  default_prompt: "Use $fuse-science to prepare my manuscript for submission to FUSE Science Express."
+  short_description: "Typeset and check journal submissions in Word or LaTeX"
+  default_prompt: "Use $fuse-science to download the official template first, prepare my manuscript in it and check the layout before submission."

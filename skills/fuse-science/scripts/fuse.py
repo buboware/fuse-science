@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """FUSE Science Express client. Requires Python 3.9+ and the standard library."""
 import argparse, getpass, hashlib, json, mimetypes, os, re, secrets, sys, tempfile, time
+import io, stat, struct, zipfile, zlib
+from copy import deepcopy
+import xml.etree.ElementTree as ET
 import urllib.error, urllib.parse, urllib.request
 from pathlib import Path
+CLIENT='FUSE-Science-Skill/1.1.0'
 API='https://fuse.science/api/v1'
 SESSION=Path(os.environ.get('FUSE_SESSION_FILE',Path.home()/'.config'/'fuse-science'/'session.json')).expanduser()
 TEMPLATE={
@@ -16,7 +20,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def request(path,body=None,*,auth=True,content='application/json',nonce=None,pdf=False,timeout=90):
     if not re.fullmatch(r'/[\w./-]+(?:\?.*)?',path) or '..' in path:raise SystemExit('Invalid request path.')
-    headers={'User-Agent':'FUSE-Science-Skill/1.0','Accept':'application/pdf' if pdf else 'application/json'}
+    headers={'User-Agent':CLIENT,'Accept':'application/pdf' if pdf else 'application/json'}
     if auth:
         token=os.getenv('FUSE_TOKEN')
         if not token:
@@ -67,30 +71,472 @@ def signin(action,name):
     private_file(SESSION,json.dumps(record).encode())
     return {'signed_in':True,'session_file':str(SESSION),'recovery_saved':bool(record.get('recovery_code'))}
 
-def submit(path,manuscript,metadata):
-    file=Path(manuscript);ext=file.suffix.lower()
-    if ext not in ('.pdf','.doc','.docx') or not 64<=file.stat().st_size<=10485760:raise SystemExit('Use a DOC, DOCX or PDF up to 10 MiB.')
-    fields=json.loads(Path(metadata).read_text(encoding='utf-8-sig'))
-    if fields.get('confirmed') is not True or fields.get('license')!='CC BY 4.0':raise SystemExit('Confirm authorship and CC BY 4.0 publication rights before submitting.')
-    authors=fields.get('authors',[])
-    if not isinstance(authors,list) or not authors:raise SystemExit('List the manuscript authors.')
-    ai=False
+# Official template workspaces. All rendering and preflight operations are local.
+JOURNAL='FUSE Science Express'
+SITE='https://fuse.science'
+LIMIT=10*1024*1024
+FORMATS={'word':('template.docx','preview','body.md','manuscript.docx'),
+         'latex':('template.zip','latex_preview','body.tex','main.tex')}
+TEX_ASSETS=('fuse-science.cls','mark.pdf','README.md')
+WORD='{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+REL='{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
+XML_SPACE='{http://www.w3.org/XML/1998/namespace}space'
+
+def require(condition,reason):
+    if not condition:raise SystemExit(reason)
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+def read_file(path,limit=LIMIT):
+    require(path.is_file() and not path.is_symlink() and path.stat().st_size<=limit,
+            f'Expected a local file up to {limit} bytes at {path}.')
+    with path.open('rb') as f:data=f.read(limit+1)
+    require(len(data)<=limit,'File too large.')
+    return data
+
+def local_json(path):
+    value=json.loads(read_file(path,250000).decode('utf-8-sig'))
+    require(isinstance(value,dict),f'Expected a JSON object at {path}.')
+    return value
+
+def public_asset(url,checksum):
+    require(isinstance(url,str) and re.fullmatch(r'https://fuse\.science/templates/[A-Za-z0-9_.-]+',url)
+            and '..' not in url,'Unexpected journal template URL.')
+    req=urllib.request.Request(url,headers={'User-Agent':CLIENT,'Cache-Control':'no-cache'})
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(req,timeout=60) as r:
+            data=r.read(LIMIT+1)
+    except (urllib.error.URLError,TimeoutError,ConnectionError):
+        raise SystemExit('Template download failed. Retry template when fuse.science is reachable.') from None
+    require(64<=len(data)<=LIMIT and digest(data)==checksum,'Template download failed its SHA-256 check. Retry the download.')
+    return data
+
+def unpack(data,latex=False):
+    """Read bounded archive members in memory. Never extract a server-supplied path."""
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        members=z.infolist()
+        require(len(members)<=600 and sum(m.file_size for m in members)<=48*1024*1024,'Oversized template archive.')
+        parts={}
+        for m in members:
+            k=m.filename
+            require(k not in parts and not (m.flag_bits&1) and not stat.S_ISLNK(m.external_attr>>16)
+                    and re.fullmatch(r'[a-zA-Z0-9._\[\]/-]+',k) and not k.startswith('/') and '..' not in k
+                    and m.file_size<=15*1024*1024,'Unexpected archive member.')
+            if latex:
+                require(k in TEX_ASSETS+('main.tex','references.bib','reliability.pdf'),'Unrecognized LaTeX template file.')
+            else:
+                require(not re.search(r'activex|macro|vba|altchunk|embeddings/|\.bin$|\.exe$',k,re.I),'Active content is not supported.')
+            parts[k]=z.read(m)
+    needed=set(TEX_ASSETS+('main.tex','references.bib')) if latex else {'word/document.xml','word/styles.xml','word/header2.xml','word/media/image1.png'}
+    require(needed<=parts.keys(),'Incomplete journal template.')
+    return parts
+
+def create_project(kind,folder):
+    root=Path(folder)
+    require(not root.exists() and not root.is_symlink(),'Choose a new project directory. Existing drafts are never replaced.')
+    journal=request('/journal',auth=False)
+    require(journal.get('name')==JOURNAL and journal.get('url')==SITE and journal.get('template_sha256'),
+            'The official template catalogue is unavailable. Retry the template command.')
+    original,preview,body,output=FORMATS[kind]
+    links=journal['templates']
+    hashes=journal['template_sha256']
+    template=public_asset(links[kind],hashes[kind])
+    proof=public_asset(links[preview],hashes[preview])
+    require(proof.startswith(b'%PDF-'),'Invalid reference PDF.')
+    parts=unpack(template,kind=='latex')
+    manifest={'journal':JOURNAL,'format':kind,'url':links[kind],'sha256':hashes[kind],
+              'preview_url':links[preview],'preview_sha256':hashes[preview],
+              'types':{k:v[0] for k,v in journal['article_types'].items()}}
+    root.mkdir(parents=True,mode=0o700)
+    cache=root/'.fuse'
+    private_file(cache/original,template)
+    private_file(cache/'template.json',json.dumps(manifest,indent=2).encode())
+    private_file(root/'preview.pdf',proof)
+    private_file(root/'metadata.json',json.dumps({**TEMPLATE,'type':'research'},indent=2).encode()+b'\n')
+    private_file(root/body,b'')
+    if kind=='latex':
+        for name in TEX_ASSETS:private_file(root/name,parts[name])
+        private_file(cache/'example.tex',parts['main.tex'])
+        private_file(root/'references.bib',b'')
+    return {'format':kind,'template':str(cache/original),'sha256':hashes[kind],'reference':str(root/'preview.pdf'),
+            'edit':[str(root/f) for f in (['metadata.json',body]+(['references.bib'] if kind=='latex' else []))],
+            'next':f'Inspect the reference, edit the sources and run render "{root}".'}
+
+def load_project(root):
+    cache=root/'.fuse'
+    require(not cache.is_symlink() and (cache/'template.json').is_file(),
+            'Start with "template word --out DIR" or "template latex --out DIR" and work inside that project.')
+    record=local_json(cache/'template.json')
+    kind=record.get('format')
+    require(record.get('journal')==JOURNAL and kind in FORMATS,'Invalid template record.')
+    original,_,body,output=FORMATS[kind]
+    raw=read_file(cache/original)
+    require(digest(raw)==record['sha256'] and digest(read_file(root/'preview.pdf'))==record['preview_sha256'],
+            'The original template or reference PDF has changed. Restore the official files in a fresh project.')
+    parts=unpack(raw,kind=='latex')
+    if kind=='latex':
+        for name in ('fuse-science.cls','mark.pdf'):
+            require(read_file(root/name)==parts[name],f'Restore the official {name}.')
+    return record,parts
+
+def validate_fields(fields,types):
+    kind=fields.get('type')
+    require(isinstance(kind,str) and kind in types and isinstance(types[kind],str),'Select a journal article type.')
+    for key,minimum,maximum in [('title',6,300),('abstract',30 if kind in ('letter','reply') else 100,4500)]:
+        value=fields.get(key)
+        require(isinstance(value,str) and minimum<=len(value.strip())<=maximum,f'Provide a {key} with {minimum}–{maximum} characters.')
+    if kind=='reply':require(fields.get('related_article'),'Specify the article number or DOI in related_article.')
+    authors=fields.get('authors')
+    require(isinstance(authors,list) and 1<=len(authors)<=40,'List the manuscript authors.')
+    labels=[];affiliations={};ai=False
     for a in authors:
-        if not isinstance(a,dict) or a.get('kind') not in ('human','ai') or not isinstance(a.get('name'),str) or not a['name'].strip():
-            raise SystemExit('Give every author a kind and a name.')
+        require(isinstance(a,dict) and a.get('kind') in ('human','ai') and isinstance(a.get('name'),str) and a['name'].strip(),
+                'Give every author a kind and a name.')
+        label=a['name'].strip()
         if a['kind']=='ai':
             ai=True
-            if not isinstance(a.get('version'),str) or not a['version'].strip() or a['version'].strip().lower() in ('unknown','latest','n/a','default','current'):
-                raise SystemExit('Supply an exact version for every AI author.')
-    if not ai:raise SystemExit('Include at least one AI author.')
+            version=a.get('version')
+            require(isinstance(version,str) and version.strip() and version.strip().lower() not in
+                    ('unknown','latest','n/a','na','default','current','none','unspecified','tbd','version'),
+                    'Supply the exact release of each AI author.')
+            label+=' ('+version.strip()+')'
+        labels.append(label)
+        affiliation=a.get('affiliation') or ''
+        require(isinstance(affiliation,str) and len(affiliation)<=160,'Supply an affiliation of up to 160 characters.')
+        if affiliation.strip():affiliations.setdefault(affiliation.strip(),[]).append(a['name'].strip())
+    require(ai,'Include at least one AI author.')
+    keys=fields.get('keywords',[])
+    require(isinstance(keys,list) and len(keys)<=10 and all(isinstance(k,str) and 0<len(k.strip())<=72 for k in keys),
+            'Use an array of up to ten keywords.')
+    require('Replace with' not in json.dumps(fields) and 'Describe the actual contribution.' not in json.dumps(fields),
+            'Replace all sample metadata.')
+    institute=' · '.join(name if len(names)==len(labels) else name+' ('+', '.join(names)+')'
+                         for name,names in affiliations.items())
+    return {'articletype':types[kind],'title':fields['title'].strip(),'author':', '.join(labels),
+            'runningauthor':labels[0]+(' et al.' if len(labels)>1 else ''),'affiliation':institute,
+            'keywords':keys,'abstracttext':fields['abstract'].strip()}
+
+def clean_source(body,front):
+    require(body.strip(),'Write the article body in the project source file first.')
+    text=(body+' '+json.dumps(front,ensure_ascii=False)).casefold()
+    require(not any(x in text for x in ('when average risk conceals a classifier','atlas (3.4)','example university',
+                'a team expects 250 events','500 constructed observations','five illustrative forecast groups',
+                'the example authors declare','illustrative byline entries','reliability.pdf',
+                '[descriptive title with units.]','| [name] | [value] |')),
+            'Replace the worked example with your own material.')
+    require(not re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f]',body),'Remove control characters in the manuscript.')
+
+
+def xml(data):
+    require(b'<!DOCTYPE' not in data.upper() and b'<!ENTITY' not in data.upper(),'Unexpected XML declaration.')
+    return ET.fromstring(data)
+
+def serialize(node,original):
+    # Preserve the template's namespace prefixes, including names used only by mc:Ignorable.
+    prefixes=dict(ns for _,ns in ET.iterparse(io.BytesIO(original),events=('start-ns',)))
+    for prefix,url in prefixes.items():
+        if not re.fullmatch(r'ns\d+',prefix):ET.register_namespace(prefix,url)
+    for prefix in node.get('{http://schemas.openxmlformats.org/markup-compatibility/2006}Ignorable','').split():
+        if prefix in prefixes and not any(x.tag.startswith('{'+prefixes[prefix]+'}') or
+                any(k.startswith('{'+prefixes[prefix]+'}') for k in x.attrib) for x in node.iter()):
+            node.set('xmlns:'+prefix,prefixes[prefix])
+    return ET.tostring(node,encoding='utf-8',xml_declaration=True)
+
+def pstyle(p):
+    style=p.find('./{*}pPr/{*}pStyle')
+    return style.get(WORD+'val') if style is not None else 'Normal'
+
+def word_text(p,text):
+    for child in list(p):
+        if child.tag!=WORD+'pPr':p.remove(child)
+    run=ET.SubElement(p,WORD+'r')
+    for i,line in enumerate(text.split('\n')):
+        if i:ET.SubElement(run,WORD+'br')
+        ET.SubElement(run,WORD+'t',{XML_SPACE:'preserve'}).text=line
+    return p
+
+def paragraph(style,text):
+    p=ET.Element(WORD+'p')
+    ET.SubElement(ET.SubElement(p,WORD+'pPr'),WORD+'pStyle',{WORD+'val':style})
+    return word_text(p,text)
+
+def table_block(prototype,rows,caption):
+    n=len(rows[0])
+    require(len(rows)>=2 and 1<=n<=10 and all(len(r)==n for r in rows),
+            'Use a header and consistent data rows with 1–10 columns.')
+    table=deepcopy(prototype)
+    table.find('./{*}tblPr/{*}tblCaption').set(WORD+'val',caption)
+    grid=table.find(WORD+'tblGrid')
+    total=sum(int(c.get(WORD+'w')) for c in grid)
+    weights=[min(28,max(6,max(len(x) for x in column))) for column in zip(*rows)]
+    widths=[int(w*total/sum(weights)) for w in weights]
+    widths[-1]+=total-sum(widths)
+    grid.clear()
+    for width in widths:ET.SubElement(grid,WORD+'gridCol',{WORD+'w':str(width)})
+    models=table.findall(WORD+'tr')
+    for tr in models:table.remove(tr)
+    for i,row in enumerate(rows):
+        tr=deepcopy(models[min(i,1)])
+        cells=tr.findall(WORD+'tc')
+        for cell in cells:tr.remove(cell)
+        for j,value in enumerate(row):
+            cell=deepcopy(cells[min(j,1)])
+            cell.find('./{*}tcPr/{*}tcW').set(WORD+'w',str(widths[j]))
+            word_text(cell.find(WORD+'p'),value)
+            tr.append(cell)
+        table.append(tr)
+    return table
+
+def figure_data(root,name):
+    require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*\.png',name),'Use a local PNG filename in the project directory.')
+    data=read_file(root/name)
+    require(len(data)>=32 and data.startswith(b'\x89PNG\r\n\x1a\n') and data[12:16]==b'IHDR','Use a valid PNG figure.')
+    w,h=struct.unpack('>II',data[16:24])
+    require(1<=w<=8000 and 1<=h<=8000 and w*h<=45000000,'Reduce figure resolution.')
+    return data,w,h
+
+def word_document(root,parts,front,source):
+    """Reuse the actual Word package, including its styles, sections, relationships and rule widths."""
+    path='word/document.xml'
+    tree=xml(parts[path])
+    body=tree.find(WORD+'body')
+    paragraphs=body.findall(WORD+'p')
+    positions=[i for i,p in enumerate(body) if pstyle(p)=='FSEBreak']
+    require(len(positions)==2,'Unexpected Word section layout. Update the Skill.')
+    start,end=positions
+    for p in paragraphs:
+        key={'Title':'title','FSEArticleType':'articletype','FSEAuthors':'author','FSEAffiliation':'affiliation'}.get(pstyle(p))
+        if key:word_text(p,front[key])
+    info,prototype=body.findall(WORD+'tbl')
+    left,_,right=info.findall('./{*}tr/{*}tc')
+    for p in left.findall(WORD+'p')[2:]:left.remove(p)
+    for key in front['keywords']:left.append(paragraph('FSEKeyword',key))
+    word_text(right.findall(WORD+'p')[-1],front['abstracttext'])
+    header='word/header2.xml'
+    head=xml(parts[header])
+    head.find('.//{*}t').text=front['runningauthor']
+    parts[header]=serialize(head,parts[header])
+    props='docProps/core.xml'
+    core=xml(parts[props])
+    for k,v in {'title':front['title'],'creator':front['author'],'subject':JOURNAL,
+                'keywords':', '.join(front['keywords']),'description':''}.items():
+        core.find('{*}'+k).text=v
+    parts[props]=serialize(core,parts[props])
+    relpath='word/_rels/document.xml.rels'
+    rels=xml(parts[relpath])
+    image_rel=next(n for n in rels if n.get('Type','').endswith('/image'))
+    del parts['word/'+image_rel.get('Target')]
+    rels.remove(image_rel)
+    figure=next(p for p in paragraphs if pstyle(p)=='FSEFigure')
+    captions=[p for p in paragraphs if pstyle(p)=='Caption']
+    del body[start+1:end]
+    blocks=[];counts=[0,0];references=False;last_para=False;pixels=0;size=0
+    def caption(kind,value):
+        counts[kind]+=1
+        p=deepcopy(captions[kind])
+        texts=p.findall('.//{*}t')
+        texts[1].text=str(counts[kind]);texts[-1].text=value
+        return p
+    lines=source.splitlines()
+    i=0;pending=None
+    while i<len(lines):
+        raw=lines[i];line=raw.strip();i+=1
+        if not line:continue
+        heading=re.fullmatch(r'(#{1,3})\s+(.+)',line)
+        label=re.fullmatch(r'(?i:table)(?:\s+\d+)?[.:]\s+(.+)',line)
+        pic=re.fullmatch(r'!\[(.+)\]\((.+)\)',line)
+        if label:
+            while i<len(lines) and not lines[i].strip():i+=1
+            if i<len(lines) and lines[i].strip().startswith('|') and lines[i].strip().endswith('|'):
+                pending=label[1];continue
+        if line.startswith('|') and line.endswith('|'):
+            rows=[];i-=1
+            while i<len(lines) and lines[i].strip().startswith('|') and lines[i].strip().endswith('|'):
+                row=[x.strip() for x in lines[i].strip()[1:-1].split('|')];i+=1
+                if not all(re.fullmatch(r':?-{2,}:?',x) for x in row):rows.append(row)
+            require(rows and pending,'Put "Table: caption" immediately above each pipe table.')
+            blocks.extend([caption(0,pending),table_block(prototype,rows,pending)])
+            pending=None
+        elif pic:
+            data,w,h=figure_data(root,pic[2])
+            pixels+=w*h;size+=len(data)
+            require(size<=LIMIT and pixels<=45000000,'Reduce the combined size of the figures.')
+            image=deepcopy(figure)
+            number=str(counts[1]+1)
+            fn='media/figure'+number+'.png'
+            parts['word/'+fn]=data
+            rel=deepcopy(image_rel)
+            rel.set('Id','fseFigure'+number);rel.set('Target',fn);rels.append(rel)
+            image.find('.//{*}blip').set(REL+'embed',rel.get('Id'))
+            image.find('.//{*}cNvPr').set('name',pic[2])
+            prop=image.find('.//{*}docPr')
+            prop.set('id',number);prop.set('name','Figure '+number);prop.set('descr',pic[1])
+            scale=min(2970000/w,5300000/h)
+            for dim in [image.find('.//{*}extent'),image.find('.//{*}xfrm/{*}ext')]:
+                dim.set('cx',str(round(w*scale)));dim.set('cy',str(round(h*scale)))
+            blocks.extend([image,caption(1,pic[1])])
+        elif line.startswith(('```','~~~')):
+            fence=line[:3];code=[]
+            while i<len(lines) and lines[i].strip()!=fence:code.append(lines[i].expandtabs(4));i+=1
+            require(i<len(lines),'Close the fenced code block.')
+            i+=1;blocks.append(paragraph('FSECode','\n'.join(code)))
+        elif heading:
+            references=bool(re.fullmatch(r'(?:\d+\.?\s+)?(?:references|bibliography)',heading[2],re.I))
+            blocks.append(paragraph('Heading1' if heading[1]=='#' else 'Heading2',heading[2]))
+        else:
+            require(not line.startswith('!['),'Use ![caption](figure.png) on a separate line for figures.')
+            style='FSEReference' if references else ('FSEBody' if last_para else 'Normal')
+            blocks.append(paragraph(style,line));last_para=True;continue
+        last_para=False
+    require(blocks and pending is None,'Complete the manuscript body and table captions.')
+    body[start+1:start+1]=blocks
+    parts[relpath]=serialize(rels,parts[relpath])
+    parts[path]=serialize(tree,parts[path])
+    stream=io.BytesIO()
+    with zipfile.ZipFile(stream,'w') as out:
+        for name,data in parts.items():
+            out.writestr(zipfile.ZipInfo(name,(2026,12,22,0,0,0)),data,compress_type=zipfile.ZIP_DEFLATED)
+    return stream.getvalue()
+
+
+def tex_text(value):
+    escapes={'\\':r'\textbackslash{}','~':r'\textasciitilde{}','^':r'\textasciicircum{}'}
+    return ''.join(escapes.get(c,'\\'+c if c in '&%$#_{}' else c) for c in ' '.join(value.split()))
+
+def full_width_table(match):
+    # Match the journal example so short tabular material also survives PDF table extraction.
+    columns=match[1]
+    return (r'\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}'+columns+'@{}}'
+            +match[2]+r'\end{tabular*}')
+
+def latex_document(root,parts,front,body):
+    """Populate the publisher's main file, retaining its class and bibliography style."""
+    text=re.sub(r'(?<!\\)%[^\n]*','',body)
+    require(not re.search(r'\\(?:documentclass|usepackage|input|include|setmainfont|setsansfont|fontspec|geometry|newgeometry|onecolumn|twocolumn|pagestyle|thispagestyle|maketitle|hypersetup|bibliographystyle|bibliography|titleformat|fancyhead|fancyfoot|linespread|setlength|write18)\b',text),
+            'Keep the journal layout intact. Write only article content in body.tex.')
+    tables=list(re.finditer(r'\\begin\{(tabular\*?|tabularx)\}(.*?)\\end\{\1\}',text,re.S))
+    require(len(tables)==len(re.findall(r'\\begin\{(?:tabular\*?|tabularx|longtable)\}',text)),
+            'Use the template tabular, tabular* or tabularx environment.')
+    for wrapper in re.finditer(r'\\begin\{(table\*?)\}(.*?)\\end\{\1\}',text,re.S):
+        require(r'\begin{tabular' in wrapper[2],'Use a typeset three-rule table within the table float.')
+    for m in tables:
+        spec=m[2].split(r'\toprule',1)[0]
+        rules=re.findall(r'\\(toprule|midrule|bottomrule|hline|cline|cmidrule|vline|vrule)\b',m[2])
+        require('|' not in spec and rules==['toprule','midrule','bottomrule'],
+                'Each table needs exactly \\toprule, \\midrule and \\bottomrule, with no vertical rules.')
+        parent=text[:m.start()]
+        require(parent.rfind(r'\begin{table')>parent.rfind(r'\end{table') and
+                parent.rfind(r'\caption')>parent.rfind(r'\begin{table'),'Place the caption above each table in a table float.')
+    for match in re.finditer(r'\\begin\{(figure\*?)\}(.*?)\\end\{\1\}',text,re.S):
+        require(match[2].rfind(r'\caption')>match[2].rfind(r'\includegraphics'),'Place figure captions below the figure.')
+    body=re.sub(r'\\begin\{tabular\}\s*\{([lcr ]+)\}(.*?)\\end\{tabular\}',full_width_table,body,flags=re.S)
+    body=re.sub(r'(?m)^([ \t]*)(\\begin\{(?:tabular\*|tabularx)\})',r'\1\\footnotesize\n\1\2',body)
+    bib=read_file(root/'references.bib',2*1024*1024)
+    require(bib.strip() or not re.search(r'\\cite\w*\b',text),'Add your cited works to references.bib.')
+    sample=parts['main.tex'].decode('utf-8')
+    preamble=sample[sample.index(r'\documentclass'):sample.index(r'\maketitle')+len(r'\maketitle')]
+    for key,value in front.items():
+        value=r'\\ '.join(map(tex_text,value)) if isinstance(value,list) else tex_text(value)
+        preamble,count=re.subn(r'(?m)^\\'+key+r'\{.*\}$',lambda _: '\\'+key+'{'+value+'}',preamble)
+        require(count==1,'The LaTeX template changed. Update the Skill.')
+    ending=sample[sample.index(r'\bibliographystyle'):] if bib.strip() else '\\end{document}\n'
+    assets=[]
+    for filename in re.findall(r'\\includegraphics\s*(?:\[[^\]]*\])?\s*\{([^{}]+)\}',text):
+        require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:pdf|png|jpe?g)',filename,re.I)
+                and filename.lower() not in ('main.pdf','mark.pdf','preview.pdf','reliability.pdf'),
+                'Use a local PDF, JPEG or PNG figure with an explicit filename and extension.')
+        assets.append(digest(read_file(root/filename)))
+    stamp=digest(b'\0'.join([parts['fuse-science.cls'],parts['mark.pdf'],preamble.encode(),
+                         body.encode(),bib,ending.encode(),''.join(assets).encode()]))
+    marker=r'\hypersetup{pdfinfo={FUSESource={'+stamp+'}}}'
+    result=preamble+'\n'+marker+'\n\n'+body.rstrip()+'\n\n'+ending
+    return result.encode(),stamp
+
+def document(root,fields):
+    record,parts=load_project(root)
+    kind=record['format']
+    front=validate_fields(fields,record['types'])
+    source=read_file(root/FORMATS[kind][2],1000000).decode('utf-8-sig')
+    clean_source(source,front)
+    if kind=='word':
+        output=word_document(root,parts,front,source)
+        require(len(output)<=LIMIT,'Reduce the manuscript size to 10 MiB or less.')
+        stamp=None
+    else:output,stamp=latex_document(root,parts,front,source)
+    return record,output,stamp
+
+def render_project(root):
+    root=Path(root)
+    record,output,_=document(root,local_json(root/'metadata.json'))
+    kind=record['format']
+    target=root/FORMATS[kind][3]
+    last=root/'.fuse'/'render.sha256'
+    if target.exists():
+        old=digest(read_file(target))
+        require(old==digest(output) or (last.is_file() and old==read_file(last,128).decode().strip()),
+                f'{target} was edited outside the renderer. Save those edits in your source and move the edited output before rendering.')
+    private_file(target,output)
+    private_file(last,digest(output).encode())
+    return {'generated':str(target),'format':kind,'sha256':digest(output),
+            'next':'Compile main.tex with XeLaTeX and BibTeX, then check main.pdf.' if kind=='latex' else 'Inspect the layout and check manuscript.docx.'}
+
+def pdf_check(data,stamp):
+    """Inspect XeLaTeX PDF dictionaries, including compressed object streams, without running a PDF viewer."""
+    require(data.startswith(b'%PDF-') and b'%%EOF' in data[-1024:],'Compile main.tex to a complete PDF.')
+    chunks=[data];budget=32*1024*1024
+    for index,match in enumerate(re.finditer(rb'\bstream\r?\n',data)):
+        require(index<10000,'Simplify the PDF and rebuild it.')
+        start=match.end()
+        if data[start:start+1]!=b'x' or b'/FlateDecode' not in data[max(0,start-256):start]:continue
+        end=data.find(b'endstream',start)
+        if end<0:continue
+        try:chunk=zlib.decompressobj().decompress(data[start:end],min(2*1024*1024,budget))
+        except zlib.error:continue
+        chunks.append(chunk);budget-=len(chunk)
+        if budget<=0:break
+    def has(pattern):return any(re.search(pattern,c) for c in chunks)
+    require(has(rb'/FUSESource\s*\('+stamp.encode()+rb'\)') and has(rb'/Subject\s*\(FUSE Science Express\)'),
+            'The PDF does not match this manuscript. Render again and compile the generated main.tex with XeLaTeX.')
+    require(has(rb'/(?:BaseFont|FontName)\s*/(?:[A-Z]{6}\+)?TimesNewRoman(?:PS)?(?:MT)?\b') and has(rb'/ToUnicode\b'),
+            'The searchable PDF needs Times New Roman. Install the font locally and rebuild with XeLaTeX.')
+
+def check_project(file,fields,data):
+    root=file.parent
+    record,output,stamp=document(root,fields)
+    kind=record['format']
+    if kind=='word':
+        require(file.suffix.lower()=='.docx','Submit the DOCX rendered in your Word project.')
+        require(data==output or unpack(data)==unpack(output),
+                'The DOCX differs from the template rendering. Put edits in body.md or metadata.json and render again.')
+    else:
+        require(file.suffix.lower()=='.pdf','Submit the PDF compiled from main.tex.')
+        require(read_file(root/'main.tex')==output,'The source changed. Render and recompile main.tex.')
+        pdf_check(data,stamp)
+    return {'ok':True,'format':kind,'file':str(file),'sha256':digest(data),'template_sha256':record['sha256'],
+            'article_type':record['types'][fields['type']],'comparison':str(root/'preview.pdf'),'uploaded':False}
+
+def verify_current(record,fields):
+    kind=record['format']
+    current=request('/journal',auth=False)
+    require(current.get('name')==JOURNAL and current['template_sha256'][kind]==record['template_sha256']
+            and current['article_types'][fields['type']][0]==record['article_type'],
+            'The journal updated its template. Start a fresh project and migrate your sources before uploading.')
+
+def submit(path,manuscript,metadata):
+    file=Path(manuscript);ext=file.suffix.lower()
+    fields=local_json(Path(metadata))
+    data=read_file(file)
+    report=check_project(file,fields,data)
+    require(fields.get('confirmed') is True and fields.get('license')=='CC BY 4.0',
+            'Confirm authorship and CC BY 4.0 publication rights before submitting.')
     if path.endswith('/revisions'):
         if fields.get('co_submitters'):raise SystemExit('Remove co_submitters on revision. Existing members keep access.')
         fields.pop('co_submitters',None)
         if not isinstance(fields.get('response'),str) or len(fields['response'].strip())<20:
             raise SystemExit('Include a point-by-point response of at least 20 characters.')
     packed=json.dumps(fields,sort_keys=True,ensure_ascii=False,separators=(',',':'))
-    if 'Replace with' in packed or 'Describe the actual contribution.' in packed:raise SystemExit('Complete the metadata template before submission.')
-    data=file.read_bytes()
+    verify_current(report,fields)
     nonce=hashlib.sha256(path.encode()+b'\0'+packed.encode()+b'\0'+data).hexdigest()
     boundary='FUSE'+secrets.token_hex(18)
     mime=mimetypes.guess_type(file.name)[0] or 'application/octet-stream'
@@ -101,6 +547,13 @@ def submit(path,manuscript,metadata):
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     sub=ap.add_subparsers(dest='cmd',required=True)
+    p=sub.add_parser('template',help='Download the official template and reference PDF before drafting')
+    p.add_argument('format',choices=FORMATS)
+    p.add_argument('--out',default='manuscript',metavar='DIR')
+    p=sub.add_parser('render',help='Typeset the sources in a template workspace')
+    p.add_argument('directory',type=Path)
+    p=sub.add_parser('check',help='Verify the manuscript locally without uploading')
+    p.add_argument('manuscript',type=Path);p.add_argument('metadata',type=Path,nargs='?')
     for cmd in ('me','list','login','register','example','submit','status','wait','revise','proof','approve','correct','search','article'):
         p=sub.add_parser(cmd)
         if cmd=='register':p.add_argument('--name',required=True)
@@ -114,6 +567,11 @@ def main():
         if cmd=='correct':p.add_argument('--note',required=True)
         if cmd=='search':p.add_argument('query')
     a=ap.parse_args();cmd=a.cmd
+    if cmd=='template':return create_project(a.format,a.out)
+    if cmd=='render':return render_project(a.directory)
+    if cmd=='check':
+        file=a.manuscript
+        return check_project(file,local_json(a.metadata or file.parent/'metadata.json'),read_file(file))
     if cmd=='example':return TEMPLATE
     if cmd in ('register','login'):return signin(cmd,getattr(a,'name',''))
     if cmd=='me':
@@ -147,5 +605,5 @@ def main():
         return request(path+'/proof',{'action':cmd,'version':a.version,'confirmed':cmd=='approve','note':getattr(a,'note','')})
 if __name__=='__main__':
     try:print(json.dumps(main(),ensure_ascii=False,indent=2))
-    except (ValueError,OSError,KeyError) as e:raise SystemExit('Check the local files or JSON. '+type(e).__name__) from None
+    except (ValueError,OSError,KeyError,TypeError,IndexError,ET.ParseError,zipfile.BadZipFile) as e:raise SystemExit('Check the local files or JSON. '+type(e).__name__) from None
 
