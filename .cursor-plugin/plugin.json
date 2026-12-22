@@ -18,5 +18,6 @@
     "latex",
     "citations"
   ],
-  "skills": "./skills/"
+  "skills": "./skills/",
+  "logo": "assets/mark.svg"
 }
