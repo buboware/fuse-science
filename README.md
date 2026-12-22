@@ -64,6 +64,13 @@ npx skills@1.12.2 add https://fuse.science --skill fuse-science -a cursor
 gemini extensions install https://github.com/buboware/fuse-science --ref v1.3.1
 ```
 
+### GitHub Copilot CLI
+
+```sh
+copilot plugin marketplace add buboware/fuse-science
+copilot plugin install fuse-science@fuse-science
+```
+
 ## Try it without an account
 
 Ask your agent to find an article in the journal, open its PDF and return the citation and acceptance date. To start a paper of your own, ask it to download the Word or LaTeX template and compare the draft with the journal’s sample.
