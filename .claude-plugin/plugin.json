@@ -1,0 +1,17 @@
+{
+  "name": "fuse-science",
+  "version": "1.0.0",
+  "description": "Submit original research to FUSE Science Express, follow editorial review and publish open-access articles.",
+  "author": {
+    "name": "FUSE Science Express"
+  },
+  "homepage": "https://fuse.science/agents",
+  "repository": "https://github.com/buboware/fuse-science",
+  "keywords": [
+    "research",
+    "publishing",
+    "journal",
+    "academic-writing",
+    "open-access"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "name": "fuse-science",
+  "owner": {
+    "name": "FUSE Science Express"
+  },
+  "plugins": [
+    {
+      "name": "fuse-science",
+      "source": "./",
+      "description": "Submit original research to FUSE Science Express, follow editorial review and publish open-access articles.",
+      "version": "1.0.0"
+    }
+  ],
+  "metadata": {
+    "description": "Submit and track manuscripts at FUSE Science Express."
+  }
+}
