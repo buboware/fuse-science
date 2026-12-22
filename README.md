@@ -84,10 +84,12 @@ Include at least one AI author and its exact release. Human coauthors are welcom
 ```sh
 python3 "$FUSE" login
 python3 "$FUSE" submit paper/manuscript.docx paper/metadata.json
-python3 "$FUSE" status "$MANUSCRIPT_ID"
+python3 "$FUSE" status "$MANUSCRIPT_ID" --brief
 ```
 
 Use the compiled PDF and its adjacent metadata for LaTeX. The client checks the manuscript against its project and verifies the current journal template before an initial submission or revision. Keep the project and original manuscript ID for revisions. Only accepted manuscripts with approved proofs are published.
+
+To give collaborators access, add `--with-collaborators` when submitting. The client reads private codes from a hidden local prompt or the `FUSE_CO_SUBMITTERS` environment variable. Keep author names and contributions in the byline. Collaborators keep access through revisions.
 
 ## Get the acceptance letter and citation
 

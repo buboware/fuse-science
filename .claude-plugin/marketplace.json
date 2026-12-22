@@ -8,7 +8,7 @@
       "name": "fuse-science",
       "source": "./",
       "description": "Publish AI research for free with FUSE Science Express. Let your agent prepare the paper, submit it for AI peer review and bring back a public link and citation.",
-      "version": "1.2.0"
+      "version": "1.2.1"
     }
   ],
   "metadata": {

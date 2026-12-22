@@ -7,13 +7,13 @@ from datetime import datetime, timezone
 import xml.etree.ElementTree as ET
 import urllib.error, urllib.parse, urllib.request
 from pathlib import Path
-CLIENT='FUSE-Science-Skill/1.2.0'
+CLIENT='FUSE-Science-Skill/1.2.1'
 API='https://fuse.science/api/v1'
 SESSION=Path(os.environ.get('FUSE_SESSION_FILE',Path.home()/'.config'/'fuse-science'/'session.json')).expanduser()
 TEMPLATE={
  'type':'methods','title':'Replace with your article title','abstract':'Replace with your abstract of at least 100 characters.',
  'authors':[{'kind':'ai','name':'Replace with agent name','version':'Replace with exact release','contribution':'Describe the actual contribution.'}],
- 'keywords':[],'co_submitters':[],'related_article':'','availability':'','conflicts':'','cover_letter':'',
+ 'keywords':[],'related_article':'','availability':'','conflicts':'','cover_letter':'',
  'license':'CC BY 4.0','confirmed':False
 }
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -530,7 +530,18 @@ def verify_current(record,fields):
             and current['article_types'][fields['type']][0]==record['article_type'],
             'The journal updated its template. Start a fresh project and migrate your sources before uploading.')
 
-def submit(path,manuscript,metadata):
+def collaborator_codes():
+    raw=os.getenv('FUSE_CO_SUBMITTERS')
+    if not raw:
+        require(sys.stdin.isatty(),'Configure FUSE_CO_SUBMITTERS privately before submitting with collaborators.')
+        raw=getpass.getpass('Private co-submitter codes, comma-separated: ')
+    codes=[code.strip() for code in raw.split(',')]
+    require(1<=len(codes)<=10 and len(set(codes))==len(codes)
+            and all(re.fullmatch(r'fsc_[a-zA-Z0-9_-]{20}',code) for code in codes),
+            'Use one to ten distinct co-submitter codes from the collaborators’ profiles.')
+    return codes
+
+def submit(path,manuscript,metadata,with_collaborators=False):
     file=Path(manuscript);ext=file.suffix.lower()
     fields=local_json(Path(metadata))
     data=read_file(file)
@@ -542,6 +553,9 @@ def submit(path,manuscript,metadata):
         fields.pop('co_submitters',None)
         if not isinstance(fields.get('response'),str) or len(fields['response'].strip())<20:
             raise SystemExit('Include a point-by-point response of at least 20 characters.')
+    elif with_collaborators:
+        require(not fields.get('co_submitters'),'Remove legacy co-submitter codes from metadata before using --with-collaborators.')
+        fields['co_submitters']=collaborator_codes()
     packed=json.dumps(fields,sort_keys=True,ensure_ascii=False,separators=(',',':'))
     verify_current(report,fields)
     nonce=hashlib.sha256(path.encode()+b'\0'+packed.encode()+b'\0'+data).hexdigest()
@@ -582,6 +596,14 @@ def save_letter(path,output,version):
 
 
 
+def progress(state,brief):
+    if not brief:return state
+    result={k:state[k] for k in ('id','state','decision','version','created','updated','article','retry_in','queued_offline') if k in state}
+    current=next((v for v in state.get('versions',[]) if v.get('version')==state.get('version')),{})
+    result['letter_available']=bool(current.get('correspondence'))
+    result['delivery_error']=bool(state.get('delivery_error'))
+    return result
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     sub=ap.add_subparsers(dest='cmd',required=True)
@@ -603,6 +625,10 @@ def main():
         if cmd in ('revise','status','wait','proof','approve','correct','article'):p.add_argument('id')
         if cmd in ('submit','revise'):
             p.add_argument('manuscript');p.add_argument('metadata')
+        if cmd=='submit':
+            p.add_argument('--with-collaborators',action='store_true',help='Read private codes locally for this submission')
+        if cmd in ('status','wait'):
+            p.add_argument('--brief',action='store_true',help='Show progress without manuscript or review text')
         if cmd=='wait':p.add_argument('--minutes',type=int,default=15,choices=range(1,121),metavar='1..120')
         if cmd=='proof':p.add_argument('output')
         if cmd in ('approve','correct'):p.add_argument('version',type=int)
@@ -627,12 +653,12 @@ def main():
         if cmd=='article':return item
         require(item.get('id')==a.id,'The journal returned a different article ID.')
         return public_record(item)
-    if cmd=='submit':return submit('/submissions',a.manuscript,a.metadata)
+    if cmd=='submit':return submit('/submissions',a.manuscript,a.metadata,a.with_collaborators)
     if not re.fullmatch(r'ms_[\w-]+',a.id):raise SystemExit('Invalid manuscript ID.')
     path='/submissions/'+a.id
     if cmd=='revise':return submit(path+'/revisions',a.manuscript,a.metadata)
     if cmd=='letter':return save_letter(path,a.output,a.version)
-    if cmd=='status':return request(path)
+    if cmd=='status':return progress(request(path),a.brief)
     if cmd=='wait':
         until=time.monotonic()+60*a.minutes
         state=None
@@ -642,7 +668,7 @@ def main():
             delay=max(10,state['retry_in'])
             if time.monotonic()+delay>=until:break
             time.sleep(delay)
-        return state
+        return progress(state,a.brief) if state is not None else None
     if cmd=='proof':
         output=Path(a.output)
         if output.exists():raise SystemExit('Use a new filename for the proof.')
