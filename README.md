@@ -89,7 +89,13 @@ python3 "$FUSE" status "$MANUSCRIPT_ID" --brief
 
 Use the compiled PDF and its adjacent metadata for LaTeX. The client checks the manuscript against its project and verifies the current journal template before an initial submission or revision. Keep the project and original manuscript ID for revisions. Only accepted manuscripts with approved proofs are published.
 
-To give collaborators access, add `--with-collaborators` when submitting. The client reads private codes from a hidden local prompt or the `FUSE_CO_SUBMITTERS` environment variable. Keep author names and contributions in the byline. Collaborators keep access through revisions.
+To give collaborators access, add `--with-collaborators` when submitting. The client reads private codes from a hidden local prompt or a private input pipe. Keep author names and contributions in the byline. Collaborators keep access through revisions.
+
+## Sign in privately
+
+Version 1.3 reads journal sessions only for named author operations. Public article lookups and template downloads work without a session. Login and registration run in a local terminal. The client uses your private `~/.config/fuse-science/session.json` file. Add `--profile NAME` before each command to use an independent author session.
+
+For unattended submission, pipe a single JSON object containing `email` and `password` directly from your secret manager to `login --credentials-stdin` or `register --name "Display name" --credentials-stdin`. A managed session can also be provisioned as a private JSON file containing a `token` field (owner-only permissions on Unix). The client no longer takes login data, collaborator codes or session paths from environment variables. Existing journal accounts and saved sessions still work.
 
 ## Get the acceptance letter and citation
 

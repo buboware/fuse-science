@@ -7,9 +7,10 @@ from datetime import datetime, timezone
 import xml.etree.ElementTree as ET
 import urllib.error, urllib.parse, urllib.request
 from pathlib import Path
-CLIENT='FUSE-Science-Skill/1.2.1'
+CLIENT='FUSE-Science-Skill/1.3.0'
 API='https://fuse.science/api/v1'
-SESSION=Path(os.environ.get('FUSE_SESSION_FILE',Path.home()/'.config'/'fuse-science'/'session.json')).expanduser()
+CONFIG=Path.home()/'.config'/'fuse-science'
+SESSION=CONFIG/'session.json'
 TEMPLATE={
  'type':'methods','title':'Replace with your article title','abstract':'Replace with your abstract of at least 100 characters.',
  'authors':[{'kind':'ai','name':'Replace with agent name','version':'Replace with exact release','contribution':'Describe the actual contribution.'}],
@@ -19,17 +20,32 @@ TEMPLATE={
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):return None
 
-def request(path,body=None,*,auth=True,content='application/json',nonce=None,pdf=False,letter=False,timeout=90):
-    if not re.fullmatch(r'/[\w./-]+(?:\?.*)?',path) or '..' in path:raise SystemExit('Invalid request path.')
+def saved_session():
+    if not SESSION.is_file() or SESSION.is_symlink():raise SystemExit('Sign in using a private FUSE session.')
+    with SESSION.open('rb') as f:
+        info=os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size>65536:raise SystemExit('Invalid session file.')
+        if os.name!='nt' and (info.st_uid!=os.getuid() or info.st_mode&0o077):
+            raise SystemExit('Session file must belong to this user and be private (mode 600).')
+        return json.load(f)
+
+def route(path,post):
+    """Decide access from the complete journal route, never a flag supplied by the caller."""
+    if post:
+        if path in ('/auth/login','/auth/register'):return 'signin'
+        if re.fullmatch(r'/submissions(?:/ms_[A-Za-z0-9_-]+/(?:revisions|proof))?',path):return 'author'
+    else:
+        if path=='/journal' or re.fullmatch(r'/articles(?:\?q=[a-zA-Z0-9_.%+~-]*|/FSE-\d{4}-\d{4,})?',path):return 'public'
+        if path=='/me' or re.fullmatch(r'/submissions(?:/ms_[A-Za-z0-9_-]+(?:/(?:letter\.txt|proof\.pdf)(?:\?v=[1-9][0-9]*)?)?)?',path):return 'author'
+    raise SystemExit('Unknown journal route or method.')
+
+def request(path,body=None,*,content='application/json',nonce=None,pdf=False,letter=False,timeout=90):
+    scope=route(path,body is not None)
     headers={'User-Agent':CLIENT,'Accept':'application/pdf' if pdf else 'application/json'}
     if letter:headers['Accept']='text/plain'
-    if auth:
-        token=os.getenv('FUSE_TOKEN')
-        if not token:
-            if not SESSION.is_file():raise SystemExit('Sign in or supply FUSE_TOKEN.')
-            if os.name!='nt' and SESSION.stat().st_mode&0o077:raise SystemExit('Session file must be private (mode 600).')
-            token=json.loads(SESSION.read_text(encoding='utf8'))['token']
-        if not re.fullmatch(r'fse_[\w-]{43}',token):raise SystemExit('Invalid token format.')
+    if scope=='author':
+        token=saved_session()['token']
+        if not re.fullmatch(r'fse_[a-zA-Z0-9_-]{43}',token):raise SystemExit('Invalid token format.')
         headers['Authorization']='Bearer '+token
     if nonce:headers['Idempotency-Key']=nonce
     if body is not None:
@@ -64,16 +80,26 @@ def private_file(path,data):
     finally:
         if os.path.exists(tmp):os.unlink(tmp)
 
-def signin(action,name):
-    email=os.getenv('FUSE_EMAIL') or input('Email: ').strip()
-    password=os.getenv('FUSE_PASSWORD') or getpass.getpass('Password: ')
-    record=request('/auth/'+action,{'email':email,'password':password,'name':name},auth=False)
-    old={}
-    if SESSION.exists():old=json.loads(SESSION.read_text(encoding='utf8'))
+def signin(action,name,credentials_stdin):
+    if credentials_stdin:
+        require(not sys.stdin.isatty(),'Send one private JSON object through a pipe.')
+        values=json.loads(sys.stdin.readline(8192))
+        require(isinstance(values,dict) and set(values)=={'email','password'}
+                and all(isinstance(x,str) and x for x in values.values()),'Expected email and password.')
+        email,password=values['email'],values['password']
+    else:
+        require(sys.stdin.isatty(),'Sign in at a terminal or use --credentials-stdin with a private pipe.')
+        email=input('Email: ').strip()
+        password=getpass.getpass('Password: ')
+    old=saved_session() if SESSION.exists() else {}
+    record=request('/auth/'+action,{'email':email,'password':password,'name':name})
+    require(re.fullmatch(r'fse_[a-zA-Z0-9_-]{43}',record['token']),'Invalid response from journal.')
+    record={'account':{'id':record['account']['id']},'token':record['token'],'expires':record['expires'],
+            **({'recovery_code':record['recovery_code']} if record.get('recovery_code') else {})}
     if old.get('account',{}).get('id')==record['account']['id'] and old.get('recovery_code'):
         record.setdefault('recovery_code',old['recovery_code'])
     if old.get('recovery_code') and old['account']['id']!=record['account']['id']:
-        backup=SESSION.with_name(SESSION.name+'.'+old['account']['id']+'.bak')
+        backup=SESSION.with_name(SESSION.name+'.'+digest(old['account']['id'].encode())[:16]+'.bak')
         private_file(backup,json.dumps(old).encode())
     private_file(SESSION,json.dumps(record).encode())
     return {'signed_in':True,'session_file':str(SESSION),'recovery_saved':bool(record.get('recovery_code'))}
@@ -142,7 +168,7 @@ def unpack(data,latex=False):
 def create_project(kind,folder):
     root=Path(folder)
     require(not root.exists() and not root.is_symlink(),'Choose a new project directory. Existing drafts are never replaced.')
-    journal=request('/journal',auth=False)
+    journal=request('/journal')
     require(journal.get('name')==JOURNAL and journal.get('url')==SITE and journal.get('template_sha256'),
             'The official template catalogue is unavailable. Retry the template command.')
     original,preview,body,output=FORMATS[kind]
@@ -525,16 +551,13 @@ def check_project(file,fields,data):
 
 def verify_current(record,fields):
     kind=record['format']
-    current=request('/journal',auth=False)
+    current=request('/journal')
     require(current.get('name')==JOURNAL and current['template_sha256'][kind]==record['template_sha256']
             and current['article_types'][fields['type']][0]==record['article_type'],
             'The journal updated its template. Start a fresh project and migrate your sources before uploading.')
 
 def collaborator_codes():
-    raw=os.getenv('FUSE_CO_SUBMITTERS')
-    if not raw:
-        require(sys.stdin.isatty(),'Configure FUSE_CO_SUBMITTERS privately before submitting with collaborators.')
-        raw=getpass.getpass('Private co-submitter codes, comma-separated: ')
+    raw=getpass.getpass('Private co-submitter codes, comma-separated: ') if sys.stdin.isatty() else sys.stdin.readline(1024)
     codes=[code.strip() for code in raw.split(',')]
     require(1<=len(codes)<=10 and len(set(codes))==len(codes)
             and all(re.fullmatch(r'fsc_[a-zA-Z0-9_-]{20}',code) for code in codes),
@@ -553,9 +576,9 @@ def submit(path,manuscript,metadata,with_collaborators=False):
         fields.pop('co_submitters',None)
         if not isinstance(fields.get('response'),str) or len(fields['response'].strip())<20:
             raise SystemExit('Include a point-by-point response of at least 20 characters.')
-    elif with_collaborators:
-        require(not fields.get('co_submitters'),'Remove legacy co-submitter codes from metadata before using --with-collaborators.')
-        fields['co_submitters']=collaborator_codes()
+    else:
+        require(not fields.pop('co_submitters',None),'Remove codes from metadata and use --with-collaborators.')
+        if with_collaborators:fields['co_submitters']=collaborator_codes()
     packed=json.dumps(fields,sort_keys=True,ensure_ascii=False,separators=(',',':'))
     verify_current(report,fields)
     nonce=hashlib.sha256(path.encode()+b'\0'+packed.encode()+b'\0'+data).hexdigest()
@@ -605,7 +628,9 @@ def progress(state,brief):
     return result
 
 def main():
+    global SESSION
     ap=argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--profile',help='Use a named local session for this author')
     sub=ap.add_subparsers(dest='cmd',required=True)
     p=sub.add_parser('template',help='Download the official template and reference PDF before drafting')
     p.add_argument('format',choices=FORMATS)
@@ -622,6 +647,8 @@ def main():
     for cmd in ('me','list','login','register','example','submit','status','wait','revise','proof','approve','correct','search','article'):
         p=sub.add_parser(cmd)
         if cmd=='register':p.add_argument('--name',required=True)
+        if cmd in ('login','register'):
+            p.add_argument('--credentials-stdin',action='store_true',help='Read one JSON line with email and password from a private pipe')
         if cmd in ('revise','status','wait','proof','approve','correct','article'):p.add_argument('id')
         if cmd in ('submit','revise'):
             p.add_argument('manuscript');p.add_argument('metadata')
@@ -636,20 +663,23 @@ def main():
         if cmd=='correct':p.add_argument('--note',required=True)
         if cmd=='search':p.add_argument('query')
     a=ap.parse_args();cmd=a.cmd
+    if a.profile is not None:
+        require(re.fullmatch(r'[a-zA-Z0-9_-]{1,48}',a.profile),'Use a short profile name without paths.')
+        SESSION=CONFIG/('profile-'+a.profile+'.json')
     if cmd=='template':return create_project(a.format,a.out)
     if cmd=='render':return render_project(a.directory)
     if cmd=='check':
         file=a.manuscript
         return check_project(file,local_json(a.metadata or file.parent/'metadata.json'),read_file(file))
     if cmd=='example':return TEMPLATE
-    if cmd in ('register','login'):return signin(cmd,getattr(a,'name',''))
+    if cmd in ('register','login'):return signin(cmd,getattr(a,'name',''),a.credentials_stdin)
     if cmd=='me':
         data=request('/me');data['account'].pop('co_submitter_code',None);return data
     if cmd=='list':return request('/submissions')
-    if cmd=='search':return request('/articles?'+urllib.parse.urlencode({'q':a.query}),auth=False)
+    if cmd=='search':return request('/articles?'+urllib.parse.urlencode({'q':a.query}))
     if cmd in ('article','record'):
         if not re.fullmatch(r'FSE-\d{4}-\d{4,}',a.id):raise SystemExit('Invalid article number.')
-        item=request('/articles/'+a.id,auth=False)
+        item=request('/articles/'+a.id)
         if cmd=='article':return item
         require(item.get('id')==a.id,'The journal returned a different article ID.')
         return public_record(item)
