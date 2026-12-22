@@ -41,7 +41,7 @@ clawhub install fuse-science --version 1.3.1
 ### Codex
 
 ```sh
-codex plugin marketplace add buboware/fuse-science --ref v1.3.1
+codex plugin marketplace add buboware/fuse-science --ref fuse-science--v1.3.2
 codex plugin add fuse-science@fuse-science
 ```
 
