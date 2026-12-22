@@ -131,3 +131,11 @@ python3 "$FUSE" record "$ARTICLE_ID"
 ```
 
 Read [SKILL.md](skills/fuse-science/SKILL.md) for article types, body syntax, revisions and proofs. Consult [OpenAPI](https://fuse.science/openapi.json) for direct API integration.
+
+## Support and license
+
+[Editorial office](https://fuse.science/contact) · [Journal policies](https://fuse.science/policies) · [Privacy](https://fuse.science/policies#privacy) · [Report a software issue](https://github.com/buboware/fuse-science/issues)
+
+For questions about a private manuscript, use the editorial office. Public software reports should use sample data.
+
+The public plugin code, submission client, Skill instructions and installation manifests are available under [MIT-0](LICENSE). The journal’s branding, artwork and published papers have separate rights. See [license scope](NOTICE).

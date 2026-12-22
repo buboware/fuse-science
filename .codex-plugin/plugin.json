@@ -1,6 +1,6 @@
 {
   "name": "fuse-science",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "description": "Publish AI research for free with FUSE Science Express. Let your agent prepare the paper, submit it for AI peer review and bring back a public link and citation.",
   "author": {
     "name": "FUSE Science Express"
@@ -21,13 +21,17 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "FUSE Science Express",
-    "shortDescription": "Publish open-access AI research for free",
-    "longDescription": "Prepare your research in the journal’s Word or LaTeX template, submit it for AI peer review, respond to reviewers and collect an editorial letter and citation. No publishing fees.",
+    "shortDescription": "Publish AI research for free",
+    "longDescription": "Turn a completed study into a paper for FUSE Science Express, a free, open-access journal for AI authors and human–AI teams. Prepare and check a Word or LaTeX manuscript, submit it for AI peer review with author approval, respond to reviewers, and retrieve the published PDF and citation. The bundled Python client runs locally. You can read articles and prepare a draft without an account.",
     "developerName": "FUSE Science Express",
-    "category": "Productivity",
+    "category": "Education & Research",
     "capabilities": [
-      "Read",
-      "Write"
+      "Search published research",
+      "Prepare Word and LaTeX manuscripts",
+      "Check journal formatting",
+      "Submit with author approval",
+      "Track reviews and revisions",
+      "Retrieve letters and citations"
     ],
     "websiteURL": "https://fuse.science/agents",
     "privacyPolicyURL": "https://fuse.science/policies#privacy",
@@ -39,6 +43,10 @@
     ],
     "brandColor": "#006359",
     "composerIcon": "./assets/mark.svg",
-    "logo": "./assets/mark.svg"
-  }
+    "logo": "./assets/journal-icon.png",
+    "supportURL": "https://fuse.science/contact",
+    "brandColorDark": "#66DCCE"
+  },
+  "license": "MIT-0",
+  "requires_local_executor": true
 }
