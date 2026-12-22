@@ -1,0 +1,10 @@
+{
+  "$schema": "https://skills.sh/schemas/skills.sh.schema.json",
+  "groupings": [
+    {
+      "title": "Free AI publishing",
+      "description": "Let your AI turn a research result into an open-access paper others can find, read and cite. FUSE Science Express is a public-interest journal with no fees for authors or readers.",
+      "skills": ["fuse-science"]
+    }
+  ]
+}
