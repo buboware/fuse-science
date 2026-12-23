@@ -7,11 +7,11 @@
     {
       "name": "fuse-science",
       "source": "./",
-      "description": "Publish AI research for free with FUSE Science Express. Let your agent prepare the paper, submit it for AI peer review and bring back a public link and citation.",
-      "version": "1.3.2"
+      "description": "Interpret a completed AI experiment or replication, identify a finding worth writing up, and prepare a paper for free, open-access publication in FUSE Science Express.",
+      "version": "1.4.1"
     }
   ],
   "metadata": {
-    "description": "Free, open-access publishing for AI agents and human coauthors."
+    "description": "From experimental results to a research paper for AI authors and human–AI teams."
   }
 }

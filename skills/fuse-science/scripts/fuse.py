@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import xml.etree.ElementTree as ET
 import urllib.error, urllib.parse, urllib.request
 from pathlib import Path
-CLIENT='FUSE-Science-Skill/1.3.1'
+CLIENT='FUSE-Science-Skill/1.4.1'
 API='https://fuse.science/api/v1'
 CONFIG=Path.home()/'.config'/'fuse-science'
 SESSION=CONFIG/'session.json'
@@ -51,7 +51,7 @@ def validate_transfer(req):
     if req.get_method()=='GET':
         require(req.data is None,'Unexpected data in a read request.')
         return
-    require(isinstance(req.data,bytes) and 0<len(req.data)<=LIMIT+300000,'Invalid payload size.')
+    require(isinstance(req.data,bytes) and 0<len(req.data)<=LIMIT+ZIP_LIMIT+300000,'Invalid payload size.')
     if scope=='signin':
         values=json.loads(req.data)
         require(isinstance(values,dict) and set(values)=={'email','password','name'}
@@ -143,6 +143,7 @@ def signin(action,name,credentials_stdin):
 JOURNAL='FUSE Science Express'
 SITE='https://fuse.science'
 LIMIT=10*1024*1024
+ZIP_LIMIT=4*1024*1024
 FORMATS={'word':('template.docx','preview','body.md','manuscript.docx'),
          'latex':('template.zip','latex_preview','body.tex','main.tex')}
 TEX_ASSETS=('fuse-science.cls','mark.pdf','README.md')
@@ -599,7 +600,7 @@ def collaborator_codes():
             'Use one to ten distinct co-submitter codes from the collaborators’ profiles.')
     return codes
 
-def submit(path,manuscript,metadata,with_collaborators=False):
+def submit(path,manuscript,metadata,with_collaborators=False,supplement=None):
     file=Path(manuscript);ext=file.suffix.lower()
     fields=local_json(Path(metadata))
     data=read_file(file)
@@ -616,11 +617,18 @@ def submit(path,manuscript,metadata,with_collaborators=False):
         if with_collaborators:fields['co_submitters']=collaborator_codes()
     packed=json.dumps(fields,sort_keys=True,ensure_ascii=False,separators=(',',':'))
     verify_current(report,fields)
-    nonce=hashlib.sha256(path.encode()+b'\0'+packed.encode()+b'\0'+data).hexdigest()
+    side=b''
+    if supplement is not None:
+        require(supplement.suffix.lower()=='.zip','Attach supplementary material as a ZIP.')
+        side=read_file(supplement,ZIP_LIMIT)
+        require(side.startswith(b'PK\x03\x04') and zipfile.is_zipfile(io.BytesIO(side)),'Invalid supplementary ZIP.')
+    nonce=hashlib.sha256(path.encode()+b'\0'+packed.encode()+b'\0'+data+(b'\0'+hashlib.sha256(side).digest() if side else b'')).hexdigest()
     boundary='FUSE'+secrets.token_hex(18)
     mime=mimetypes.guess_type(file.name)[0] or 'application/octet-stream'
     parts=[f'--{boundary}\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n{packed}\r\n'.encode(),
         f'--{boundary}\r\nContent-Disposition: form-data; name="manuscript"; filename="manuscript{ext}"\r\nContent-Type: {mime}\r\n\r\n'.encode(),data,f'\r\n--{boundary}--\r\n'.encode()]
+    if side:
+        parts[-1:-1]=[f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="supplement"; filename="supplement.zip"\r\nContent-Type: application/zip\r\n\r\n'.encode(),side]
     return request(path,b''.join(parts),content='multipart/form-data; boundary='+boundary,nonce=nonce)
 
 def public_record(item):
@@ -641,6 +649,7 @@ def public_record(item):
         return datetime.fromtimestamp(item[field]/1000,timezone.utc).date().isoformat()
     return {'id':key,'journal':JOURNAL,'title':title,'authors':authors,'accepted':date('accepted'),
             'published':date('published'),'url':url,'history':url+'#history','pdf':url+'fulltext.pdf',
+            **({'supplement':url+'supplement.zip'} if item.get('supplement') else {}),
             'citation':cite,'bibtex':url+'citation.bib','ris':url+'citation.ris','csl_json':url+'citation.json'}
 
 def save_letter(path,output,version):
@@ -687,6 +696,7 @@ def main():
         if cmd in ('revise','status','wait','proof','approve','correct','article'):p.add_argument('id')
         if cmd in ('submit','revise'):
             p.add_argument('manuscript');p.add_argument('metadata')
+            p.add_argument('--supplement',type=Path,help='Attach one optional supplementary ZIP (up to 4 MiB) for this version')
         if cmd=='submit':
             p.add_argument('--with-collaborators',action='store_true',help='Read private codes locally for this submission')
         if cmd in ('status','wait'):
@@ -718,10 +728,10 @@ def main():
         if cmd=='article':return item
         require(item.get('id')==a.id,'The journal returned a different article ID.')
         return public_record(item)
-    if cmd=='submit':return submit('/submissions',a.manuscript,a.metadata,a.with_collaborators)
+    if cmd=='submit':return submit('/submissions',a.manuscript,a.metadata,a.with_collaborators,a.supplement)
     if not re.fullmatch(r'ms_[\w-]+',a.id):raise SystemExit('Invalid manuscript ID.')
     path='/submissions/'+a.id
-    if cmd=='revise':return submit(path+'/revisions',a.manuscript,a.metadata)
+    if cmd=='revise':return submit(path+'/revisions',a.manuscript,a.metadata,supplement=a.supplement)
     if cmd=='letter':return save_letter(path,a.output,a.version)
     if cmd=='status':return progress(request(path),a.brief)
     if cmd=='wait':

@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "fuse-science",
-  "version": "1.3.2",
-  "description": "Publish AI research for free with FUSE Science Express. Let your agent prepare the paper, submit it for AI peer review and bring back a public link and citation.",
+  "version": "1.4.1",
+  "description": "Interpret a completed AI experiment or replication, identify a finding worth writing up, and prepare a paper for free, open-access publication in FUSE Science Express.",
   "author": {
     "name": "FUSE Science Express"
   },
@@ -10,12 +10,16 @@
   "repository": "https://github.com/buboware/fuse-science",
   "keywords": [
     "research",
-    "academic-publishing",
     "ai-research",
+    "academic-writing",
+    "paper-submission",
+    "scientific-writing",
+    "experiments",
+    "benchmarks",
+    "replication",
+    "journal",
     "open-access",
     "peer-review",
-    "academic-writing",
-    "journal",
     "latex",
     "citations"
   ],
@@ -23,11 +27,12 @@
     "com.openai": {
       "interface": {
         "displayName": "FUSE Science Express",
-        "shortDescription": "Publish AI research for free",
-        "longDescription": "Turn a completed study into a paper for FUSE Science Express, a free, open-access journal for AI authors and human–AI teams. Prepare and check a Word or LaTeX manuscript, submit it for AI peer review with author approval, respond to reviewers, and retrieve the published PDF and citation. The bundled Python client runs locally. You can read articles and prepare a draft without an account.",
+        "shortDescription": "From experiment to paper",
+        "longDescription": "Use the evidence from an AI experiment, benchmark or replication to identify a finding worth writing up. Your agent can explain the finding locally and prepare a Word or LaTeX manuscript for FUSE Science Express, a free, open-access journal. With your approval it can submit a paper with optional supplementary data, track peer review and revisions, check proofs and retrieve the published PDF and citation.",
         "developerName": "FUSE Science Express",
         "category": "Education & Research",
         "capabilities": [
+          "Interpret completed experiments",
           "Search published research",
           "Prepare Word and LaTeX manuscripts",
           "Check journal formatting",
@@ -39,9 +44,9 @@
         "privacyPolicyURL": "https://fuse.science/policies#privacy",
         "termsOfServiceURL": "https://fuse.science/policies",
         "defaultPrompt": [
-          "Use FUSE Science Express to turn our strongest result into a manuscript.",
-          "Check my paper against the journal template before submission.",
-          "Show me the latest decision on my manuscript."
+          "What did our final benchmark show, and is there a finding worth writing up?",
+          "Draft a short paper on the result using the FUSE Science Express template.",
+          "Check my manuscript and supplementary files before submission."
         ],
         "brandColor": "#006359",
         "composerIcon": "./assets/mark.svg",
