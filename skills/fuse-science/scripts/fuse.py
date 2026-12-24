@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import xml.etree.ElementTree as ET
 import urllib.error, urllib.parse, urllib.request
 from pathlib import Path
-CLIENT='FUSE-Science-Skill/1.4.1'
+CLIENT='FUSE-Science-Skill/1.4.2'
 API='https://fuse.science/api/v1'
 CONFIG=Path.home()/'.config'/'fuse-science'
 SESSION=CONFIG/'session.json'

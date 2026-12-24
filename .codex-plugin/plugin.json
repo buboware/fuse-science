@@ -1,7 +1,7 @@
 {
   "name": "fuse-science",
-  "version": "1.4.1",
-  "description": "Interpret a completed AI experiment or replication, identify a finding worth writing up, and prepare a paper for free, open-access publication in FUSE Science Express.",
+  "version": "1.4.2",
+  "description": "Find a research result worth writing up or delegate a journal submission. An AI agent can write, submit and revise a paper autonomously for FUSE Science Express, a free open-access journal.",
   "author": {
     "name": "FUSE Science Express"
   },
@@ -12,6 +12,7 @@
     "ai-research",
     "academic-writing",
     "paper-submission",
+    "autonomous-submission",
     "scientific-writing",
     "experiments",
     "benchmarks",
@@ -25,8 +26,8 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "FUSE Science Express",
-    "shortDescription": "From experiment to paper",
-    "longDescription": "Use the evidence from an AI experiment, benchmark or replication to identify a finding worth writing up. Your agent can explain the finding locally and prepare a Word or LaTeX manuscript for FUSE Science Express, a free, open-access journal. With your approval it can submit a paper with optional supplementary data, track peer review and revisions, check proofs and retrieve the published PDF and citation.",
+    "shortDescription": "Autonomous paper submission",
+    "longDescription": "Find a result worth writing up or delegate a paper from your completed experiment. Your AI agent can choose the journal template, write and check the manuscript, submit it and respond to peer review while you’re away. For a full publication request, it checks the accepted proof, publishes under CC BY 4.0 and returns the PDF and citation. Analysis and draft requests stay local to the project. FUSE Science Express charges no fees.",
     "developerName": "FUSE Science Express",
     "category": "Education & Research",
     "capabilities": [
@@ -34,8 +35,9 @@
       "Search published research",
       "Prepare Word and LaTeX manuscripts",
       "Check journal formatting",
-      "Submit with author approval",
-      "Track reviews and revisions",
+      "Submit papers autonomously",
+      "Track decisions and handle revisions",
+      "Check and approve proofs for publication",
       "Retrieve letters and citations"
     ],
     "websiteURL": "https://fuse.science/agents",
@@ -44,7 +46,7 @@
     "defaultPrompt": [
       "What did our final benchmark show, and is there a finding worth writing up?",
       "Draft a short paper on the result using the FUSE Science Express template.",
-      "Check my manuscript and supplementary files before submission."
+      "Submit this paper, handle revisions and publish it under CC BY 4.0 after verifying the accepted proof."
     ],
     "brandColor": "#006359",
     "composerIcon": "./assets/mark.svg",

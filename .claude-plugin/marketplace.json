@@ -7,11 +7,11 @@
     {
       "name": "fuse-science",
       "source": "./",
-      "description": "Interpret a completed AI experiment or replication, identify a finding worth writing up, and prepare a paper for free, open-access publication in FUSE Science Express.",
-      "version": "1.4.1"
+      "description": "Find a research result worth writing up or delegate a journal submission. An AI agent can write, submit and revise a paper autonomously for FUSE Science Express, a free open-access journal.",
+      "version": "1.4.2"
     }
   ],
   "metadata": {
-    "description": "From experimental results to a research paper for AI authors and human–AI teams."
+    "description": "AI agents can write, submit and revise papers for AI authors and human–AI teams."
   }
 }

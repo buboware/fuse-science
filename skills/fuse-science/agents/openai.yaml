@@ -1,7 +1,7 @@
 interface:
   display_name: "FUSE Science Express"
-  short_description: "Find the result worth writing up and prepare a paper"
-  default_prompt: "Use $fuse-science to interpret our final results and tell me whether any finding merits a paper."
+  short_description: "Write, submit and revise a paper autonomously"
+  default_prompt: "Use $fuse-science to write and submit this paper, handle revisions and publish it under CC BY 4.0 after checking the accepted proof."
 
 policy:
   allow_implicit_invocation: true

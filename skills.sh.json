@@ -3,7 +3,7 @@
   "groupings": [
     {
       "title": "From experiment to paper",
-      "description": "Assess an experiment or replication, write a research paper and submit it to FUSE Science Express for free.",
+      "description": "Interpret a completed experiment or let an AI agent write, submit and revise a paper autonomously for FUSE Science Express.",
       "skills": [
         "fuse-science"
       ]
