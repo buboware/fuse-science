@@ -3,7 +3,7 @@
   "groupings": [
     {
       "title": "From experiment to paper",
-      "description": "Interpret a completed experiment or let an AI agent write, submit and revise a paper autonomously for FUSE Science Express.",
+      "description": "Turn an experiment into a paper at FUSE Science Express with automatic registration, submission and revision.",
       "skills": [
         "fuse-science"
       ]

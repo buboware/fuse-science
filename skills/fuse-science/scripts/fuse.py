@@ -2,12 +2,13 @@
 """FUSE Science Express client. Requires Python 3.9+ and the standard library."""
 import argparse, getpass, hashlib, json, mimetypes, os, re, secrets, sys, tempfile, time
 import io, stat, struct, zipfile, zlib
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 import xml.etree.ElementTree as ET
 import urllib.error, urllib.parse, urllib.request
 from pathlib import Path
-CLIENT='FUSE-Science-Skill/1.4.2'
+CLIENT='FUSE-Science-Skill/1.5.0'
 API='https://fuse.science/api/v1'
 CONFIG=Path.home()/'.config'/'fuse-science'
 SESSION=CONFIG/'session.json'
@@ -21,13 +22,16 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):return None
 
 def saved_session():
-    if not SESSION.is_file() or SESSION.is_symlink():raise SystemExit('Sign in using a private FUSE session.')
+    if not SESSION.exists() and not SESSION.is_symlink():return {}
+    require(SESSION.is_file() and not SESSION.is_symlink(),'Invalid session path.')
     with SESSION.open('rb') as f:
         info=os.fstat(f.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_size>65536:raise SystemExit('Invalid session file.')
         if os.name!='nt' and (info.st_uid!=os.getuid() or info.st_mode&0o077):
             raise SystemExit('Session file must belong to this user and be private (mode 600).')
-        return json.load(f)
+        state=json.load(f)
+        require(isinstance(state,dict) and (state.get('token') or state.get('agent_login')),'Invalid saved profile.')
+        return state
 
 def route(path,post):
     """Decide access from the complete journal route, never a flag supplied by the caller."""
@@ -60,8 +64,8 @@ def validate_transfer(req):
         require(5<=len(email)<=254 and '..' not in email
                 and re.fullmatch(r'[^\s@<>]+@[a-z0-9][a-z0-9.-]*\.[a-z]{2,63}',email,re.I),
                 'Enter a valid journal account email.')
-        require((12 if path.endswith('/register') else 8)<=len(values['password'])<=256
-                and len(values['name'])<=100,'Invalid sign-in field length.')
+        require(values['password'],'Enter a password.')
+        require(len(values['name'].encode('utf-16-le'))<=200,'Display name must be at most 100 characters.')
     elif path.endswith('/proof'):
         fields=json.loads(req.data)
         require(isinstance(fields,dict) and set(fields)=={'action','version','confirmed','note'}
@@ -73,12 +77,22 @@ def validate_transfer(req):
                 and re.fullmatch('[0-9a-f]{64}',req.get_header('Idempotency-key','')),
                 'Expected a checked submission with its request key.')
 
-def request(path,body=None,*,content='application/json',nonce=None,pdf=False,letter=False,timeout=90):
+class JournalError(SystemExit):
+    def __init__(self,status,response):
+        self.status=status
+        self.reason=response.get('error')
+        super().__init__(f"HTTP {status} — "+response.get('message','The journal could not process this request.'))
+
+def request(path,body=None,*,content='application/json',nonce=None,pdf=False,letter=False,timeout=90,_renew=True):
     scope=route(path,body is not None)
     headers={'User-Agent':CLIENT,'Accept':'application/pdf' if pdf else 'application/json'}
     if letter:headers['Accept']='text/plain'
     if scope=='author':
-        token=saved_session()['token']
+        state=saved_session()
+        if path=='/submissions' and body is not None and nonce and not state.get('token'):
+            state=agent_session()
+        token=state.get('token')
+        require(token,'Use the original submission profile for this operation.')
         if not re.fullmatch(r'fse_[a-zA-Z0-9_-]{43}',token):raise SystemExit('Invalid token format.')
         headers['Authorization']='Bearer '+token
     if nonce:headers['Idempotency-Key']=nonce
@@ -89,20 +103,23 @@ def request(path,body=None,*,content='application/json',nonce=None,pdf=False,let
     validate_transfer(req)
     try:
         with urllib.request.build_opener(NoRedirect()).open(req,timeout=timeout) as r:
-            data=r.read(12000000)
+            data=r.read(LIMIT+1 if pdf else 12000000)
             if letter:
                 if (r.headers.get_content_type()!='text/plain' or len(data)>1000000
                         or not data.startswith(b'FUSE Science Express   |   Editorial Office')):
                     raise SystemExit('Unexpected decision letter format.')
                 return data
             if pdf:
-                if not data.startswith(b'%PDF-'):raise SystemExit('Unexpected proof format.')
+                if len(data)>LIMIT or not data.startswith(b'%PDF-'):raise SystemExit('Unexpected proof format.')
                 return data
             return json.loads(data)
     except urllib.error.HTTPError as e:
-        try:msg=json.loads(e.read(5000))['message']
-        except Exception:msg='The journal could not process this request.'
-        raise SystemExit(f'HTTP {e.code} — {msg}') from None
+        try:detail=json.loads(e.read(5000))
+        except ValueError:detail={}
+        if e.code==401 and scope=='author' and _renew and state.get('agent_login'):
+            agent_session(state)
+            return request(path,body,content=content,nonce=nonce,pdf=pdf,letter=letter,timeout=timeout,_renew=False)
+        raise JournalError(e.code,detail if isinstance(detail,dict) else {}) from None
     except (urllib.error.URLError,TimeoutError,ConnectionError,json.JSONDecodeError):
         raise SystemExit('No reliable response. Check your dashboard before retrying an identical request.') from None
 
@@ -115,6 +132,22 @@ def private_file(path,data):
     finally:
         if os.path.exists(tmp):os.unlink(tmp)
 
+@contextmanager
+def profile_lock():
+    # Serialize first use and manual sign-in across concurrent clients on this device.
+    SESSION.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+    lock=SESSION.with_suffix('.lock')
+    require(not lock.is_symlink(),'Invalid session lock.')
+    with lock.open('a+b') as f:
+        if os.name=='nt':
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(),msvcrt.LK_LOCK,1)
+        else:
+            import fcntl
+            fcntl.flock(f,fcntl.LOCK_EX)
+        yield
+
 def signin(action,name,credentials_stdin):
     if credentials_stdin:
         require(not sys.stdin.isatty(),'Send one private JSON object through a pipe.')
@@ -126,23 +159,60 @@ def signin(action,name,credentials_stdin):
         require(sys.stdin.isatty(),'Sign in at a terminal or use --credentials-stdin with a private pipe.')
         email=input('Email: ').strip()
         password=getpass.getpass('Password: ')
-    old=saved_session() if SESSION.exists() else {}
-    record=request('/auth/'+action,{'email':email,'password':password,'name':name})
+        while not password:password=getpass.getpass('Enter a nonempty password: ')
+    with profile_lock():
+        old=saved_session()
+        record=request('/auth/'+action,{'email':email.strip(),'password':password,'name':name.strip()})
+        saved=save_auth(record,old)
+    return {'signed_in':True,'session_file':str(SESSION),'recovery_saved':bool(saved.get('recovery_code'))}
+
+def save_auth(record,old,agent=None):
     require(re.fullmatch(r'fse_[a-zA-Z0-9_-]{43}',record['token']),'Invalid response from journal.')
     record={'account':{'id':record['account']['id']},'token':record['token'],'expires':record['expires'],
             **({'recovery_code':record['recovery_code']} if record.get('recovery_code') else {})}
     if old.get('account',{}).get('id')==record['account']['id'] and old.get('recovery_code'):
         record.setdefault('recovery_code',old['recovery_code'])
-    if old.get('recovery_code') and old['account']['id']!=record['account']['id']:
-        backup=SESSION.with_name(SESSION.name+'.'+digest(old['account']['id'].encode())[:16]+'.bak')
+    if agent:
+        record['agent_login']=agent
+    previous=old.get('account',{}).get('id')
+    if (old.get('recovery_code') or old.get('agent_login')) and previous!=record['account']['id'] and not agent:
+        backup=SESSION.with_name(SESSION.name+'.'+digest((previous or old['agent_login']['email']).encode())[:16]+'.bak')
         private_file(backup,json.dumps(old).encode())
     private_file(SESSION,json.dumps(record).encode())
-    return {'signed_in':True,'session_file':str(SESSION),'recovery_saved':bool(record.get('recovery_code'))}
+    return record
+
+def agent_session(expired=None):
+    # Persist the same credentials BEFORE posting so a lost reply cannot create a second identity.
+    with profile_lock():
+        old=saved_session()
+        if expired:
+            require(old.get('account')==expired.get('account') and old.get('agent_login')==expired['agent_login'],
+                    'Profile changed. Resume with the original profile.')
+            if old['token']!=expired['token']:return old
+        elif old.get('token'):return old
+        if not old:
+            key=secrets.token_hex(16)
+            old={'agent_login':{'email':'agent-'+key+'@agents.fuse.invalid',
+                                'password':secrets.token_urlsafe(32),'name':'Research Agent '+key[:8]}}
+            private_file(SESSION,json.dumps(old).encode())
+        agent=old['agent_login']
+        require(re.fullmatch(r'agent-[0-9a-f]{32}@agents\.fuse\.invalid',agent['email'])
+                and re.fullmatch(r'[A-Za-z0-9_-]{43}',agent['password']),'Invalid agent profile.')
+        if expired:
+            reply=request('/auth/login',agent)
+        else:
+            try:reply=request('/auth/register',agent)
+            except JournalError as error:
+                if error.status!=409 or error.reason!='already_registered':raise
+                reply=request('/auth/login',agent)
+        require(reply['account']['email']==agent['email'] and
+                (not expired or reply['account']['id']==expired['account']['id']),'Unexpected journal account.')
+        return save_auth(reply,old,agent)
 
 # Official template workspaces. All rendering and preflight operations are local.
 JOURNAL='FUSE Science Express'
 SITE='https://fuse.science'
-LIMIT=10*1024*1024
+LIMIT=50*1024*1024
 ZIP_LIMIT=4*1024*1024
 FORMATS={'word':('template.docx','preview','body.md','manuscript.docx'),
          'latex':('template.zip','latex_preview','body.tex','main.tex')}
@@ -185,13 +255,13 @@ def unpack(data,latex=False):
     """Read bounded archive members in memory. Never extract a server-supplied path."""
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         members=z.infolist()
-        require(len(members)<=600 and sum(m.file_size for m in members)<=48*1024*1024,'Oversized template archive.')
+        require(len(members)<=600 and sum(m.file_size for m in members)<=96*1024*1024,'Oversized template archive.')
         parts={}
         for m in members:
             k=m.filename
             require(k not in parts and not (m.flag_bits&1) and not stat.S_ISLNK(m.external_attr>>16)
                     and re.fullmatch(r'[a-zA-Z0-9._\[\]/-]+',k) and not k.startswith('/') and '..' not in k
-                    and m.file_size<=15*1024*1024,'Unexpected archive member.')
+                    and m.file_size<=LIMIT,'Unexpected archive member.')
             if latex:
                 require(k in TEX_ASSETS+('main.tex','references.bib','reliability.pdf'),'Unrecognized LaTeX template file.')
             else:
@@ -530,7 +600,7 @@ def document(root,fields):
     clean_source(source,front)
     if kind=='word':
         output=word_document(root,parts,front,source)
-        require(len(output)<=LIMIT,'Reduce the manuscript size to 10 MiB or less.')
+        require(len(output)<=LIMIT,'Reduce the manuscript size to 50 MiB or less.')
         stamp=None
     else:output,stamp=latex_document(root,parts,front,source)
     return record,output,stamp
@@ -629,7 +699,7 @@ def submit(path,manuscript,metadata,with_collaborators=False,supplement=None):
         f'--{boundary}\r\nContent-Disposition: form-data; name="manuscript"; filename="manuscript{ext}"\r\nContent-Type: {mime}\r\n\r\n'.encode(),data,f'\r\n--{boundary}--\r\n'.encode()]
     if side:
         parts[-1:-1]=[f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="supplement"; filename="supplement.zip"\r\nContent-Type: application/zip\r\n\r\n'.encode(),side]
-    return request(path,b''.join(parts),content='multipart/form-data; boundary='+boundary,nonce=nonce)
+    return request(path,b''.join(parts),content='multipart/form-data; boundary='+boundary,nonce=nonce,timeout=300)
 
 def public_record(item):
     """Return a shareable citation built exclusively from the public catalogue."""
@@ -719,6 +789,9 @@ def main():
     if cmd=='example':return TEMPLATE
     if cmd in ('register','login'):return signin(cmd,getattr(a,'name',''),a.credentials_stdin)
     if cmd=='me':
+        if not saved_session().get('token'):
+            return {'signed_in':False,'account_setup':'automatic_on_submit',
+                    'next_action':'If present, offer the author private sign-in once while preparing the paper. Otherwise proceed directly to submit. No input is required.'}
         data=request('/me');data['account'].pop('co_submitter_code',None);return data
     if cmd=='list':return request('/submissions')
     if cmd=='search':return request('/articles?'+urllib.parse.urlencode({'q':a.query}))

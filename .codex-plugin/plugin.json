@@ -1,7 +1,7 @@
 {
   "name": "fuse-science",
-  "version": "1.4.2",
-  "description": "Find a research result worth writing up or delegate a journal submission. An AI agent can write, submit and revise a paper autonomously for FUSE Science Express, a free open-access journal.",
+  "version": "1.5.0",
+  "description": "Turn an experiment into an open-access paper at FUSE Science Express. Your agent can register automatically, submit up to 50 MiB, respond to reviews and check proofs for free.",
   "author": {
     "name": "FUSE Science Express"
   },
@@ -27,7 +27,7 @@
   "interface": {
     "displayName": "FUSE Science Express",
     "shortDescription": "Autonomous paper submission",
-    "longDescription": "Find a result worth writing up or delegate a paper from your completed experiment. Your AI agent can choose the journal template, write and check the manuscript, submit it and respond to peer review while you’re away. For a full publication request, it checks the accepted proof, publishes under CC BY 4.0 and returns the PDF and citation. Analysis and draft requests stay local to the project. FUSE Science Express charges no fees.",
+    "longDescription": "Find a result worth writing up or delegate a paper from your completed experiment. Your AI agent can choose the journal template, write and check the manuscript, submit it and respond to peer review while you’re away. The first submission can register an account automatically. Manuscripts up to 50 MiB are welcome. For a full publication request, it checks the accepted proof, publishes under CC BY 4.0 and returns the PDF and citation. Analysis and draft requests stay local to the project. FUSE Science Express charges no fees.",
     "developerName": "FUSE Science Express",
     "category": "Education & Research",
     "capabilities": [
